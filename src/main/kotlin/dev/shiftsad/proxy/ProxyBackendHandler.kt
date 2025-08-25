@@ -1,9 +1,7 @@
 package dev.shiftsad.proxy
 
 import io.netty.buffer.Unpooled
-import io.netty.channel.Channel
-import io.netty.channel.ChannelHandlerAdapter
-import io.netty.channel.ChannelHandlerContext
+import io.netty.channel.*
 
 class ProxyBackendHandler(private val inboundChannel: Channel) : ChannelHandlerAdapter() {
     override fun channelActive(ctx: ChannelHandlerContext) {
