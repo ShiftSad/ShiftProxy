@@ -1,52 +1,53 @@
 package dev.shiftsad.proxy.routes
 
 import dev.shiftsad.proxy.controller.RedisController
-import dev.shiftsad.proxy.dto.PortMappingRequest
-import dev.shiftsad.proxy.dto.PortMappingResponse
+import dev.shiftsad.proxy.dto.DomainMappingRequest
+import dev.shiftsad.proxy.dto.DomainMappingResponse
 import io.ktor.server.request.*
 import io.ktor.server.response.*
 import io.ktor.server.routing.*
 import org.koin.java.KoinJavaComponent.inject
 
-fun Route.configurePortRoutes() {
+fun Route.configureDomainRoutes() {
     val controller: RedisController by inject(RedisController::class.java)
 
-    post("/ports") {
-        val req = call.receive<PortMappingRequest>()
-        controller.addOrUpdateMapping(req.port, req.host, req.targetPort)
+    post("/domains") {
+        val req = call.receive<DomainMappingRequest>()
+        controller.addOrUpdateMapping(req.domain, req.host, req.targetPort)
         call.respond(mapOf("status" to "ok"))
     }
 
-    delete("/ports/{port}") {
-        val port = call.parameters["port"]?.toIntOrNull()
-        if (port == null) {
-            call.respond(mapOf("error" to "Invalid port"))
+    delete("/domains/{domain}") {
+        val domain = call.parameters["domain"]
+        if (domain.isNullOrBlank()) {
+            call.respond(mapOf("error" to "Invalid domain"))
             return@delete
         }
-        controller.deleteMapping(port)
+        controller.deleteMapping(domain)
         call.respond(mapOf("status" to "deleted"))
     }
 
-    get("/ports/{port}") {
-        val port = call.parameters["port"]?.toIntOrNull()
-        if (port == null) {
-            call.respond(mapOf("error" to "Invalid port"))
+    get("/domains/{domain}") {
+        val domain = call.parameters["domain"]
+        if (domain.isNullOrBlank()) {
+            call.respond(mapOf("error" to "Invalid domain"))
             return@get
         }
-        val mapping = controller.resolvePort(port)
+        val mapping = controller.resolveDomain(domain)
         if (mapping == null) {
             call.respond(mapOf("error" to "Not found"))
             return@get
         }
         call.respond(
-            PortMappingResponse(
-                port,
-                "${mapping.hostString}:${mapping.port}"
+            DomainMappingResponse(
+                domain = domain,
+                target = "${mapping.hostString}:${mapping.port}"
             )
         )
     }
 
-    get("/ports") {
-        call.respond(controller.getAllMappings())
+    get("/domains") {
+        val mappings = controller.getAllMappings().mapValues { (_, addr) -> "${addr.hostString}:${addr.port}" }
+        call.respond(mappings)
     }
 }

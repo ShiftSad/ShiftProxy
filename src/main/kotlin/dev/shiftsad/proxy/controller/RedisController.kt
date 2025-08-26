@@ -1,24 +1,24 @@
 package dev.shiftsad.proxy.controller
 
-import dev.shiftsad.proxy.repository.PortMappingRepository
+import dev.shiftsad.proxy.repository.DomainMappingRepository
 import java.net.InetSocketAddress
 
 class RedisController(
-    private val repository: PortMappingRepository
+    private val repository: DomainMappingRepository
 ) {
-    fun resolvePort(port: Int): InetSocketAddress? {
-        return repository.getMapping(port)
+    fun resolveDomain(domain: String): InetSocketAddress? {
+        return repository.getMapping(domain)
     }
 
-    fun addOrUpdateMapping(port: Int, host: String, targetPort: Int) {
-        repository.setMapping(port, InetSocketAddress(host, targetPort))
+    fun addOrUpdateMapping(domain: String, host: String, targetPort: Int) {
+        repository.setMapping(domain, InetSocketAddress(host, targetPort))
     }
 
-    fun deleteMapping(port: Int) {
-        repository.removeMapping(port)
+    fun deleteMapping(domain: String) {
+        repository.removeMapping(domain)
     }
 
-    fun getAllMappings(): Map<Int, InetSocketAddress> {
+    fun getAllMappings(): Map<String, InetSocketAddress> {
         return repository.getAll()
     }
 }

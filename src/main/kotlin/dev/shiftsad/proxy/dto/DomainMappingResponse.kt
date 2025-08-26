@@ -3,7 +3,7 @@ package dev.shiftsad.proxy.dto
 import kotlinx.serialization.Serializable
 
 @Serializable
-data class PortMappingResponse(
-    val port: Int,
+data class DomainMappingResponse(
+    val domain: String,
     val target: String
 )

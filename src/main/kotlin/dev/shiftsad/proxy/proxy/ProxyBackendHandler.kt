@@ -13,11 +13,8 @@ class ProxyBackendHandler(private val inboundChannel: Channel) :
 
     override fun channelRead(ctx: ChannelHandlerContext, msg: Any) {
         inboundChannel.writeAndFlush(msg).addListener { future ->
-            if (future.isSuccess) {
-                ctx.channel().read()
-            } else {
-                ctx.channel().close()
-            }
+            if (future.isSuccess) ctx.channel().read()
+            else ctx.channel().close()
         }
     }
 

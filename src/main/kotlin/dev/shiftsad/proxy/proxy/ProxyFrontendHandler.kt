@@ -12,6 +12,7 @@ import org.koin.core.component.inject
 import java.net.Inet4Address
 import java.net.Inet6Address
 import java.net.InetSocketAddress
+import io.netty.util.ReferenceCountUtil
 
 class ProxyFrontendHandler : ChannelInboundHandlerAdapter(), KoinComponent {
 
@@ -20,63 +21,102 @@ class ProxyFrontendHandler : ChannelInboundHandlerAdapter(), KoinComponent {
 
     private val redisController: RedisController by inject()
 
+    private var handshakeBuffer: ByteBuf = Unpooled.buffer()
+    private var routed = false
+
     override fun channelActive(ctx: ChannelHandlerContext) {
-        val inboundChannel = ctx.channel()
-        val inboundPort = (inboundChannel.localAddress() as InetSocketAddress).port
-
-        val target = redisController.resolvePort(inboundPort)
-        if (target == null) {
-            inboundChannel.close()
-            return
-        }
-
-        val b = Bootstrap()
-        b.group(inboundChannel.eventLoop())
-            .channel(NioSocketChannel::class.java)
-            .option(ChannelOption.AUTO_READ, false)
-            .handler(object : ChannelInitializer<SocketChannel>() {
-                override fun initChannel(ch: SocketChannel) {
-                    ch.pipeline().addLast(ProxyBackendHandler(inboundChannel))
-                }
-            })
-
-        val f = b.connect(target.hostString, target.port)
-        outboundChannel = f.channel()
-        f.addListener { future ->
-            if (!future.isSuccess) {
-                inboundChannel.close()
-                return@addListener
-            }
-
-            // Build and send PROXY protocol v2 header
-            val src = inboundChannel.remoteAddress() as? InetSocketAddress
-            val dst = inboundChannel.localAddress() as? InetSocketAddress
-            val headerBuf = buildProxyV2Header(src, dst)
-
-            outboundChannel!!.writeAndFlush(headerBuf).addListener { hf ->
-                if (hf.isSuccess) {
-                    inboundChannel.read()
-                } else {
-                    inboundChannel.close()
-                }
-            }
-        }
+        ctx.read()
     }
 
     override fun channelRead(ctx: ChannelHandlerContext, msg: Any) {
-        outboundChannel?.takeIf { it.isActive }?.writeAndFlush(msg)?.addListener { future ->
-            if (future.isSuccess) ctx.channel().read()
-            else ctx.channel().close()
+        val inboundChannel = ctx.channel()
+
+        if (!routed) {
+            val buf = msg as ByteBuf
+            try {
+                handshakeBuffer.writeBytes(buf)
+
+                val hostname = tryExtractHostname(handshakeBuffer)
+                if (hostname == null) {
+                    // Need more data
+                    inboundChannel.read()
+                    return
+                }
+
+                val cleanHost = sanitizeHostname(hostname)
+                val target = redisController.resolveDomain(cleanHost)
+                if (target == null) {
+                    // Unknown domain
+                    releaseHandshake()
+                    closeOnFlush(inboundChannel)
+                    return
+                }
+
+                // Connect to backend now
+                val b = Bootstrap()
+                b.group(inboundChannel.eventLoop())
+                    .channel(NioSocketChannel::class.java)
+                    .option(ChannelOption.AUTO_READ, false)
+                    .handler(object : ChannelInitializer<SocketChannel>() {
+                        override fun initChannel(ch: SocketChannel) {
+                            ch.pipeline().addLast(ProxyBackendHandler(inboundChannel))
+                        }
+                    })
+
+                val f = b.connect(target.hostString, target.port)
+                outboundChannel = f.channel()
+                f.addListener { future ->
+                    if (!future.isSuccess) {
+                        releaseHandshake()
+                        closeOnFlush(inboundChannel)
+                        return@addListener
+                    }
+
+                    val src = inboundChannel.remoteAddress() as? InetSocketAddress
+                    val dst = inboundChannel.localAddress() as? InetSocketAddress
+                    val headerBuf = buildProxyV2Header(src, dst)
+
+                    // Send PROXY header, then the buffered handshake, then continue streaming
+                    outboundChannel!!.write(headerBuf)
+                    outboundChannel!!.writeAndFlush(handshakeBuffer.copy()).addListener { hf ->
+                        if (hf.isSuccess) {
+                            routed = true
+                            releaseHandshake()
+                            inboundChannel.read()
+                        } else {
+                            releaseHandshake()
+                            closeOnFlush(inboundChannel)
+                        }
+                    }
+                }
+            } finally {
+                buf.release()
+            }
+            return
         }
+
+        // Normal piping after routing
+        outboundChannel?.takeIf { it.isActive }?.writeAndFlush(msg)?.addListener { future ->
+            if (future.isSuccess) ctx.channel().read() else ctx.channel().close()
+        } ?: run { ReferenceCountUtil.release(msg); ctx.channel().close() }
     }
 
     override fun channelInactive(ctx: ChannelHandlerContext) {
+        releaseHandshake()
         outboundChannel?.let { closeOnFlush(it) }
     }
 
     override fun exceptionCaught(ctx: ChannelHandlerContext, cause: Throwable) {
         cause.printStackTrace()
+        releaseHandshake()
         closeOnFlush(ctx.channel())
+    }
+
+    private fun releaseHandshake() {
+        try {
+            if (handshakeBuffer.refCnt() > 0) handshakeBuffer.release()
+        } catch (_: Throwable) { }
+        handshakeBuffer = Unpooled.EMPTY_BUFFER
     }
 
     companion object {
@@ -141,6 +181,64 @@ class ProxyFrontendHandler : ChannelInboundHandlerAdapter(), KoinComponent {
             }
 
             return buf
+        }
+
+        private fun sanitizeHostname(hostname: String): String {
+            val h = hostname.substringBefore('\u0000') // drop extra data if present
+            return h.trimEnd('.').lowercase()
+        }
+
+        private fun tryExtractHostname(buf: ByteBuf): String? {
+            val startIdx = buf.readerIndex()
+            try {
+                // Total packet length (VarInt)
+                val packetLength = readVarInt(buf) ?: return null
+                if (buf.readableBytes() < packetLength) {
+                    // Not enough bytes for the whole packet
+                    return null
+                }
+                val packetId = readVarInt(buf) ?: return null
+                if (packetId != 0x00) {
+                    // Not a handshake packet; we still try to proceed but reject
+                    return null
+                }
+                // protocol version
+                readVarInt(buf) ?: return null
+                // server address string
+                val addrLen = readVarInt(buf) ?: return null
+                if (buf.readableBytes() < addrLen) return null
+                val bytes = ByteArray(addrLen)
+                buf.readBytes(bytes)
+                val serverAddress = String(bytes, Charsets.UTF_8)
+                // port (2 bytes)
+                if (buf.readableBytes() < 2) return null
+                buf.readUnsignedShort()
+                // next state
+                readVarInt(buf) ?: return null
+
+                return serverAddress
+            } catch (_: IndexOutOfBoundsException) {
+                return null
+            } finally {
+                buf.readerIndex(startIdx)
+            }
+        }
+
+        private fun readVarInt(buf: ByteBuf): Int? {
+            var numRead = 0
+            var result = 0
+            var read: Int
+            while (true) {
+                if (!buf.isReadable) return null
+                read = buf.readByte().toInt()
+                val value = read and 0x7F
+                result = result or (value shl (7 * numRead))
+
+                numRead++
+                if (numRead > 5) return null
+                if (read and 0x80 == 0) break
+            }
+            return result
         }
     }
 }

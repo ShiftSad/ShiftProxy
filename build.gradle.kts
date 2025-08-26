@@ -1,5 +1,7 @@
 plugins {
     kotlin("jvm") version "2.2.0"
+    application
+    id("com.github.johnrengelman.shadow") version "8.1.1"
 }
 
 group = "dev.shiftsad"
@@ -24,6 +26,10 @@ dependencies {
     implementation("com.github.ben-manes.caffeine:caffeine:3.2.2")
     implementation("io.insert-koin:koin-core-jvm:4.1.0")
     implementation("ch.qos.logback:logback-classic:1.5.18")
+}
+
+application {
+    mainClass.set("dev.shiftsad.proxy.MainKt")
 }
 
 tasks.test {

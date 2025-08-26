@@ -1,9 +1,8 @@
 package dev.shiftsad.proxy
 
 import dev.shiftsad.proxy.proxy.TcpProxy
-import dev.shiftsad.proxy.routes.configurePortRoutes
+import dev.shiftsad.proxy.routes.configureDomainRoutes
 import io.ktor.serialization.kotlinx.json.json
-import io.ktor.server.application.Application
 import io.ktor.server.application.install
 import io.ktor.server.engine.embeddedServer
 import io.ktor.server.netty.Netty
@@ -28,7 +27,7 @@ fun main() {
         }
 
         routing {
-            configurePortRoutes()
+            configureDomainRoutes()
         }
     }.start(wait = true)
 
