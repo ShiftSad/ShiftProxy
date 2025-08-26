@@ -1,5 +1,6 @@
 package dev.shiftsad.proxy.proxy
 
+import dev.shiftsad.proxy.config.ProxyConfig
 import dev.shiftsad.proxy.controller.RedisController
 import io.netty.bootstrap.Bootstrap
 import io.netty.buffer.ByteBuf
@@ -9,6 +10,7 @@ import io.netty.channel.socket.SocketChannel
 import io.netty.channel.socket.nio.NioSocketChannel
 import org.koin.core.component.KoinComponent
 import org.koin.core.component.inject
+import org.slf4j.LoggerFactory
 import java.net.Inet4Address
 import java.net.Inet6Address
 import java.net.InetSocketAddress
@@ -20,11 +22,16 @@ class ProxyFrontendHandler : ChannelInboundHandlerAdapter(), KoinComponent {
     private var outboundChannel: Channel? = null
 
     private val redisController: RedisController by inject()
+    private val proxyConfig: ProxyConfig by inject()
 
+    private val logger = LoggerFactory.getLogger(ProxyFrontendHandler::class.java)
+
+    // Buffer to accumulate the initial handshake bytes until we can parse hostname
     private var handshakeBuffer: ByteBuf = Unpooled.buffer()
     private var routed = false
 
     override fun channelActive(ctx: ChannelHandlerContext) {
+        logger.debug("Inbound connection from {}", (ctx.channel().remoteAddress() as? InetSocketAddress))
         ctx.read()
     }
 
@@ -38,21 +45,22 @@ class ProxyFrontendHandler : ChannelInboundHandlerAdapter(), KoinComponent {
 
                 val hostname = tryExtractHostname(handshakeBuffer)
                 if (hostname == null) {
-                    // Need more data
                     inboundChannel.read()
                     return
                 }
 
                 val cleanHost = sanitizeHostname(hostname)
+                logger.debug("Parsed handshake hostname: '{}'", cleanHost)
                 val target = redisController.resolveDomain(cleanHost)
                 if (target == null) {
-                    // Unknown domain
+                    logger.warn("No mapping for domain '{}'; closing connection", cleanHost)
                     releaseHandshake()
                     closeOnFlush(inboundChannel)
                     return
                 }
 
-                // Connect to backend now
+                logger.info("Routing '{}' -> {}:{}", cleanHost, target.hostString, target.port)
+
                 val b = Bootstrap()
                 b.group(inboundChannel.eventLoop())
                     .channel(NioSocketChannel::class.java)
@@ -67,6 +75,7 @@ class ProxyFrontendHandler : ChannelInboundHandlerAdapter(), KoinComponent {
                 outboundChannel = f.channel()
                 f.addListener { future ->
                     if (!future.isSuccess) {
+                        logger.error("Failed to connect to backend {}:{}, closing inbound", target.hostString, target.port, future.cause())
                         releaseHandshake()
                         closeOnFlush(inboundChannel)
                         return@addListener
@@ -74,16 +83,20 @@ class ProxyFrontendHandler : ChannelInboundHandlerAdapter(), KoinComponent {
 
                     val src = inboundChannel.remoteAddress() as? InetSocketAddress
                     val dst = inboundChannel.localAddress() as? InetSocketAddress
-                    val headerBuf = buildProxyV2Header(src, dst)
 
-                    // Send PROXY header, then the buffered handshake, then continue streaming
-                    outboundChannel!!.write(headerBuf)
+                    if (proxyConfig.sendProxyProtocol) {
+                        val headerBuf = buildProxyV2Header(src, dst)
+                        outboundChannel!!.write(headerBuf)
+                    }
+
+                    // Send the buffered handshake and continue streaming
                     outboundChannel!!.writeAndFlush(handshakeBuffer.copy()).addListener { hf ->
                         if (hf.isSuccess) {
                             routed = true
                             releaseHandshake()
                             inboundChannel.read()
                         } else {
+                            logger.error("Failed to forward handshake to backend", hf.cause())
                             releaseHandshake()
                             closeOnFlush(inboundChannel)
                         }
@@ -95,19 +108,19 @@ class ProxyFrontendHandler : ChannelInboundHandlerAdapter(), KoinComponent {
             return
         }
 
-        // Normal piping after routing
         outboundChannel?.takeIf { it.isActive }?.writeAndFlush(msg)?.addListener { future ->
             if (future.isSuccess) ctx.channel().read() else ctx.channel().close()
         } ?: run { ReferenceCountUtil.release(msg); ctx.channel().close() }
     }
 
     override fun channelInactive(ctx: ChannelHandlerContext) {
+        logger.debug("Inbound channel inactive: {}", (ctx.channel().remoteAddress() as? InetSocketAddress))
         releaseHandshake()
         outboundChannel?.let { closeOnFlush(it) }
     }
 
     override fun exceptionCaught(ctx: ChannelHandlerContext, cause: Throwable) {
-        cause.printStackTrace()
+        logger.warn("Exception in frontend handler", cause)
         releaseHandshake()
         closeOnFlush(ctx.channel())
     }
@@ -130,7 +143,6 @@ class ProxyFrontendHandler : ChannelInboundHandlerAdapter(), KoinComponent {
             dst: InetSocketAddress?
         ): ByteBuf {
             val buf = Unpooled.buffer()
-
             // Signature
             buf.writeBytes(
                 byteArrayOf(
@@ -139,83 +151,67 @@ class ProxyFrontendHandler : ChannelInboundHandlerAdapter(), KoinComponent {
                     0x55, 0x49, 0x54, 0x0A
                 )
             )
-
             if (src == null || dst == null) {
-                buf.writeByte(0x20) // version=2, LOCAL
-                buf.writeByte(0x00) // UNSPEC
+                buf.writeByte(0x20)
+                buf.writeByte(0x00)
                 buf.writeShort(0)
                 return buf
             }
-
             val srcAddr = src.address
             val dstAddr = dst.address
-
             when {
                 srcAddr is Inet4Address && dstAddr is Inet4Address -> {
-                    buf.writeByte(0x21) // version=2, PROXY
-                    buf.writeByte(0x11) // TCP over IPv4
+                    buf.writeByte(0x21)
+                    buf.writeByte(0x11)
                     buf.writeShort(12)
-
                     buf.writeBytes(srcAddr.address)
                     buf.writeBytes(dstAddr.address)
                     buf.writeShort(src.port)
                     buf.writeShort(dst.port)
                 }
-
                 srcAddr is Inet6Address && dstAddr is Inet6Address -> {
-                    buf.writeByte(0x21) // version=2, PROXY
-                    buf.writeByte(0x21) // TCP over IPv6
+                    buf.writeByte(0x21)
+                    buf.writeByte(0x21)
                     buf.writeShort(36)
-
                     buf.writeBytes(srcAddr.address)
                     buf.writeBytes(dstAddr.address)
                     buf.writeShort(src.port)
                     buf.writeShort(dst.port)
                 }
-
                 else -> {
-                    buf.writeByte(0x20) // version=2, LOCAL
-                    buf.writeByte(0x00) // UNSPEC
+                    buf.writeByte(0x20)
+                    buf.writeByte(0x00)
                     buf.writeShort(0)
                 }
             }
-
             return buf
         }
 
         private fun sanitizeHostname(hostname: String): String {
-            val h = hostname.substringBefore('\u0000') // drop extra data if present
+            val h = hostname.substringBefore('\u0000')
             return h.trimEnd('.').lowercase()
         }
 
         private fun tryExtractHostname(buf: ByteBuf): String? {
             val startIdx = buf.readerIndex()
             try {
-                // Total packet length (VarInt)
                 val packetLength = readVarInt(buf) ?: return null
                 if (buf.readableBytes() < packetLength) {
-                    // Not enough bytes for the whole packet
                     return null
                 }
                 val packetId = readVarInt(buf) ?: return null
                 if (packetId != 0x00) {
-                    // Not a handshake packet; we still try to proceed but reject
                     return null
                 }
-                // protocol version
                 readVarInt(buf) ?: return null
-                // server address string
                 val addrLen = readVarInt(buf) ?: return null
                 if (buf.readableBytes() < addrLen) return null
                 val bytes = ByteArray(addrLen)
                 buf.readBytes(bytes)
                 val serverAddress = String(bytes, Charsets.UTF_8)
-                // port (2 bytes)
                 if (buf.readableBytes() < 2) return null
                 buf.readUnsignedShort()
-                // next state
                 readVarInt(buf) ?: return null
-
                 return serverAddress
             } catch (_: IndexOutOfBoundsException) {
                 return null

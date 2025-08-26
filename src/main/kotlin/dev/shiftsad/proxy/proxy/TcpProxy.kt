@@ -1,14 +1,11 @@
 package dev.shiftsad.proxy.proxy
 
 import io.netty.bootstrap.ServerBootstrap
-import io.netty.channel.Channel
-import io.netty.channel.ChannelFuture
-import io.netty.channel.ChannelInitializer
-import io.netty.channel.ChannelOption
-import io.netty.channel.EventLoopGroup
+import io.netty.channel.*
 import io.netty.channel.nio.NioEventLoopGroup
 import io.netty.channel.socket.SocketChannel
 import io.netty.channel.socket.nio.NioServerSocketChannel
+import org.slf4j.LoggerFactory
 
 class TcpProxy(
     private val localPort: Int
@@ -16,6 +13,8 @@ class TcpProxy(
     private val bossGroup: EventLoopGroup = NioEventLoopGroup(1)
     private val workerGroup: EventLoopGroup = NioEventLoopGroup()
     private var channel: Channel? = null
+
+    private val logger = LoggerFactory.getLogger(TcpProxy::class.java)
 
     fun start() {
         val b = ServerBootstrap()
@@ -31,10 +30,9 @@ class TcpProxy(
         b.bind(localPort).addListener { future ->
             if (future.isSuccess) {
                 channel = (future as ChannelFuture).channel()
-                println("TCP Proxy started on port $localPort")
+                logger.info("TCP Proxy started on port {}", localPort)
             } else {
-                println("Failed to bind TCP Proxy on port $localPort")
-                future.cause().printStackTrace()
+                logger.error("Failed to bind TCP Proxy on port {}", localPort, future.cause())
             }
         }
     }
