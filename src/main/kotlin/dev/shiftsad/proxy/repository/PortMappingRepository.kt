@@ -34,6 +34,17 @@ class PortMappingRepository(
         cache.invalidate(port)
     }
 
+    fun getAll(): Map<Int, InetSocketAddress> {
+        jedisPool.resource.use { jedis ->
+            val all = jedis.hgetAll(redisKey)
+            return all.mapKeys { it.key.toInt() }
+                .mapValues {
+                    val (host, port) = it.value.split(":")
+                    InetSocketAddress(host, port.toInt())
+                }
+        }
+    }
+
     private fun loadFromRedis(port: Int): InetSocketAddress? {
         jedisPool.resource.use { jedis ->
             val target = jedis.hget(redisKey, port.toString()) ?: return null

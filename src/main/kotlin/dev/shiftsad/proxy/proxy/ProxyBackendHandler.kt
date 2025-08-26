@@ -3,7 +3,9 @@ package dev.shiftsad.proxy.proxy
 import io.netty.buffer.Unpooled
 import io.netty.channel.*
 
-class ProxyBackendHandler(private val inboundChannel: Channel) : ChannelHandlerAdapter() {
+class ProxyBackendHandler(private val inboundChannel: Channel) :
+    ChannelInboundHandlerAdapter() {
+
     override fun channelActive(ctx: ChannelHandlerContext) {
         ctx.read()
         ctx.write(Unpooled.EMPTY_BUFFER)
@@ -11,8 +13,11 @@ class ProxyBackendHandler(private val inboundChannel: Channel) : ChannelHandlerA
 
     override fun channelRead(ctx: ChannelHandlerContext, msg: Any) {
         inboundChannel.writeAndFlush(msg).addListener { future ->
-            if (future.isSuccess) ctx.channel().read()
-            else ctx.channel().close()
+            if (future.isSuccess) {
+                ctx.channel().read()
+            } else {
+                ctx.channel().close()
+            }
         }
     }
 

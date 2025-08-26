@@ -1,6 +1,6 @@
 package dev.shiftsad.proxy.proxy
 
-import dev.shiftsad.proxy.repository.PortMappingRepository
+import dev.shiftsad.proxy.controller.RedisController
 import io.netty.bootstrap.Bootstrap
 import io.netty.buffer.ByteBuf
 import io.netty.buffer.Unpooled
@@ -13,23 +13,22 @@ import java.net.Inet4Address
 import java.net.Inet6Address
 import java.net.InetSocketAddress
 
-class ProxyFrontendHandler : ChannelHandlerAdapter(), KoinComponent {
+class ProxyFrontendHandler : ChannelInboundHandlerAdapter(), KoinComponent {
 
     @Volatile
     private var outboundChannel: Channel? = null
 
-    private val portMappingRepository: PortMappingRepository by inject()
+    private val redisController: RedisController by inject()
 
     override fun channelActive(ctx: ChannelHandlerContext) {
         val inboundChannel = ctx.channel()
         val inboundPort = (inboundChannel.localAddress() as InetSocketAddress).port
 
-        val target = portMappingRepository.getMapping(inboundPort)
+        val target = redisController.resolvePort(inboundPort)
         if (target == null) {
             inboundChannel.close()
             return
         }
-
 
         val b = Bootstrap()
         b.group(inboundChannel.eventLoop())
@@ -49,7 +48,7 @@ class ProxyFrontendHandler : ChannelHandlerAdapter(), KoinComponent {
                 return@addListener
             }
 
-            // Build and send PROXY protocol v1 header
+            // Build and send PROXY protocol v2 header
             val src = inboundChannel.remoteAddress() as? InetSocketAddress
             val dst = inboundChannel.localAddress() as? InetSocketAddress
             val headerBuf = buildProxyV2Header(src, dst)
@@ -102,21 +101,20 @@ class ProxyFrontendHandler : ChannelHandlerAdapter(), KoinComponent {
             )
 
             if (src == null || dst == null) {
-                // Version 2, LOCAL command, UNSPEC
-                buf.writeByte(0x20) // version=2, command=LOCAL
+                buf.writeByte(0x20) // version=2, LOCAL
                 buf.writeByte(0x00) // UNSPEC
-                buf.writeShort(0)   // length = 0
+                buf.writeShort(0)
                 return buf
             }
 
             val srcAddr = src.address
             val dstAddr = dst.address
 
-            when (srcAddr) {
-                is Inet4Address if dstAddr is Inet4Address -> {
-                    buf.writeByte(0x21) // version=2, command=PROXY
+            when {
+                srcAddr is Inet4Address && dstAddr is Inet4Address -> {
+                    buf.writeByte(0x21) // version=2, PROXY
                     buf.writeByte(0x11) // TCP over IPv4
-                    buf.writeShort(12)  // 4+4+2+2 = 12 bytes
+                    buf.writeShort(12)
 
                     buf.writeBytes(srcAddr.address)
                     buf.writeBytes(dstAddr.address)
@@ -124,10 +122,10 @@ class ProxyFrontendHandler : ChannelHandlerAdapter(), KoinComponent {
                     buf.writeShort(dst.port)
                 }
 
-                is Inet6Address if dstAddr is Inet6Address -> {
-                    buf.writeByte(0x21) // version=2, command=PROXY
+                srcAddr is Inet6Address && dstAddr is Inet6Address -> {
+                    buf.writeByte(0x21) // version=2, PROXY
                     buf.writeByte(0x21) // TCP over IPv6
-                    buf.writeShort(36)  // 16+16+2+2 = 36 bytes
+                    buf.writeShort(36)
 
                     buf.writeBytes(srcAddr.address)
                     buf.writeBytes(dstAddr.address)
