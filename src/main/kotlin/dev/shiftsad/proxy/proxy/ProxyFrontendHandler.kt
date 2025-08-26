@@ -1,26 +1,35 @@
-package dev.shiftsad.proxy
+package dev.shiftsad.proxy.proxy
 
+import dev.shiftsad.proxy.repository.PortMappingRepository
 import io.netty.bootstrap.Bootstrap
 import io.netty.buffer.ByteBuf
 import io.netty.buffer.Unpooled
 import io.netty.channel.*
 import io.netty.channel.socket.SocketChannel
 import io.netty.channel.socket.nio.NioSocketChannel
-import io.netty.util.CharsetUtil
+import org.koin.core.component.KoinComponent
+import org.koin.core.component.inject
 import java.net.Inet4Address
 import java.net.Inet6Address
 import java.net.InetSocketAddress
 
-class ProxyFrontendHandler(
-    private val remoteHost: String,
-    private val remotePort: Int
-) : ChannelHandlerAdapter() {
+class ProxyFrontendHandler : ChannelHandlerAdapter(), KoinComponent {
 
     @Volatile
     private var outboundChannel: Channel? = null
 
+    private val portMappingRepository: PortMappingRepository by inject()
+
     override fun channelActive(ctx: ChannelHandlerContext) {
         val inboundChannel = ctx.channel()
+        val inboundPort = (inboundChannel.localAddress() as InetSocketAddress).port
+
+        val target = portMappingRepository.getMapping(inboundPort)
+        if (target == null) {
+            inboundChannel.close()
+            return
+        }
+
 
         val b = Bootstrap()
         b.group(inboundChannel.eventLoop())
@@ -32,7 +41,7 @@ class ProxyFrontendHandler(
                 }
             })
 
-        val f = b.connect(remoteHost, remotePort)
+        val f = b.connect(target.hostString, target.port)
         outboundChannel = f.channel()
         f.addListener { future ->
             if (!future.isSuccess) {

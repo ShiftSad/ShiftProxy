@@ -1,4 +1,4 @@
-package dev.shiftsad.proxy
+package dev.shiftsad.proxy.proxy
 
 import io.netty.buffer.Unpooled
 import io.netty.channel.*

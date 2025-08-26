@@ -1,4 +1,4 @@
-package dev.shiftsad.proxy
+package dev.shiftsad.proxy.proxy
 
 import io.netty.bootstrap.ServerBootstrap
 import io.netty.channel.ChannelInitializer
@@ -9,8 +9,6 @@ import io.netty.channel.socket.SocketChannel
 import io.netty.channel.socket.nio.NioServerSocketChannel
 
 class TcpProxy(
-    private val remoteHost: String,
-    private val remotePort: Int,
     private val localPort: Int
 ) {
     fun start() {
@@ -23,13 +21,14 @@ class TcpProxy(
                 .channel(NioServerSocketChannel::class.java)
                 .childHandler(object : ChannelInitializer<SocketChannel>() {
                     override fun initChannel(ch: SocketChannel) {
-                        ch.pipeline().addLast(ProxyFrontendHandler(remoteHost, remotePort))
+                        ch.pipeline().addLast(ProxyFrontendHandler(
+
+                        ))
                     }
                 })
                 .childOption(ChannelOption.AUTO_READ, false)
 
             val f = b.bind(localPort).sync()
-            println("Proxy started on port $localPort -> $remoteHost:$remotePort")
             f.channel().closeFuture().sync()
         } finally {
             bossGroup.shutdownGracefully()
